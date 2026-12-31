@@ -1,7 +1,7 @@
 import hashlib
 import os
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -52,6 +52,7 @@ class Sandbox:
         result = subprocess.run(
             ["bash", str(ROOT / "bin/limine-sidonia"), *map(str, args)],
             text=True,
+            check=False,
             capture_output=True,
             env=self.env(**(env or {})),
         )

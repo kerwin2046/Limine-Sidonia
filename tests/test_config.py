@@ -1,8 +1,8 @@
 import hashlib
-from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib" / "config.sh"
@@ -35,6 +35,7 @@ class ConfigTest(unittest.TestCase):
         result = subprocess.run(
             ["bash", "-c", f'source "$1"; {function} "${{@:2}}"', "bash", str(LIB), *map(str, args)],
             text=True,
+            check=False,
             capture_output=True,
         )
         if check and result.returncode:
@@ -95,8 +96,7 @@ class ConfigTest(unittest.TestCase):
     def test_malformed_managed_blocks_fail_closed(self):
         for content in (
             "# >>> limine-sidonia managed block >>>\nwallpaper: x\n/Entry\n",
-            "# >>> limine-sidonia managed block >>>\n# <<< limine-sidonia managed block <<<\n"
-            "# >>> limine-sidonia managed block >>>\n# <<< limine-sidonia managed block <<<\n/Entry\n",
+            "# >>> limine-sidonia managed block >>>\n# <<< limine-sidonia managed block <<<\n" * 2 + "/Entry\n",
             "# <<< limine-sidonia managed block <<<\n/Entry\n",
         ):
             with self.subTest(content=content):

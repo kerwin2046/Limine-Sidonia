@@ -39,7 +39,10 @@ runtime_install() {
         if [[ $item == bin/* ]]; then mode=755; fi
         managed_file "$item" "$RUNTIME/$item" "$SIDONIA_SOURCE/$item" "$mode"
     done
-    printf '%s\n' '#!/usr/bin/env bash' 'exec "${SIDONIA_ROOT:-}/usr/local/share/limine-sidonia/bin/limine-sidonia" "$@"' > "$WORK/launcher"
+    cat > "$WORK/launcher" <<'LAUNCHER'
+#!/usr/bin/env bash
+exec "${SIDONIA_ROOT:-}/usr/local/share/limine-sidonia/bin/limine-sidonia" "$@"
+LAUNCHER
     managed_file launcher "$COMMAND_PATH" "$WORK/launcher" 755
     if [[ -x $GENERATOR && -d $HOOK_DIR && ( -z $CONFIG || $CONFIG == "$ESP/limine.conf" ) ]]; then
         managed_file hook "$HOOK" "$SIDONIA_SOURCE/bin/limine-sidonia-hook" 755

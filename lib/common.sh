@@ -39,7 +39,7 @@ lock_manager() {
         flock -n 8 || fail 'boot partition is busy'
     fi
     mkdir -p -- "$STATE_ROOT"
-    chmod 700 "$STATE_ROOT"
+    chmod 711 "$STATE_ROOT"
     exec 9>"$STATE_ROOT/lock"
     flock -n 9 || fail 'another theme operation is running'
 }

@@ -2,7 +2,6 @@ import fcntl
 import subprocess
 import tempfile
 import unittest
-from pathlib import Path
 
 from tests.helpers import ROOT, Sandbox
 
@@ -22,7 +21,7 @@ class InstallerTest(unittest.TestCase):
     def call(self, program, *args, ok=True):
         env = self.s.env()
         env.pop('SIDONIA_ASSET_ROOT')
-        p = subprocess.run([program, *args], cwd=self.s.root, env=env,
+        p = subprocess.run([program, *args], cwd=self.s.root, env=env, check=False,
                            stdin=subprocess.DEVNULL, text=True, capture_output=True)
         self.assertEqual(p.returncode == 0, ok, p.stderr)
         return p

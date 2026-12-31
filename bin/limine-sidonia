@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 set -Eeuo pipefail
 SIDONIA_SOURCE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
-for library in common config state install; do
-    # shellcheck disable=SC1090
-    source "$SIDONIA_SOURCE/lib/$library.sh"
-done
+# shellcheck source=lib/common.sh
+source "$SIDONIA_SOURCE/lib/common.sh"
+# shellcheck source=lib/config.sh
+source "$SIDONIA_SOURCE/lib/config.sh"
+# shellcheck source=lib/state.sh
+source "$SIDONIA_SOURCE/lib/state.sh"
+# shellcheck source=lib/install.sh
+source "$SIDONIA_SOURCE/lib/install.sh"
 
 usage() {
     cat <<'EOF'
@@ -58,7 +62,10 @@ if [[ $cmd == list ]]; then
     exit 0
 fi
 if [[ $cmd == status ]]; then
-    if [[ -d $STATE_ROOT && ! -x $STATE_ROOT ]]; then fail 'run status with sudo to inspect private backups'; fi
+    if [[ -f $STATE_ROOT/config && ! -r $STATE_ROOT/config ]]; then
+        cat -- "$STATE_ROOT/status"
+        exit 0
+    fi
     read_selection "$STATE_ROOT/config"
     if [[ $THEME ]]; then
         printf 'active selection: %s (%s, %s)\nconfig: %s\nESP: %s\n' "$THEME" "$PROFILE" "$RESOLUTION" "$CONFIG" "$ESP"

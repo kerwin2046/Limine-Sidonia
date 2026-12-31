@@ -3,7 +3,7 @@
 
 read_selection() {
     local file=$1 key value
-    THEME= PROFILE= RESOLUTION= SAVED_ESP= SAVED_CONFIG=
+    THEME='' PROFILE='' RESOLUTION='' SAVED_ESP='' SAVED_CONFIG=''
     [[ -f $file ]] || return 0
     while IFS='=' read -r key value; do
         case $key in
@@ -166,6 +166,12 @@ sidonia_activate() {
     publish_config
     write_selection > "$WORK/state"
     replace_file "$WORK/state" "$STATE_ROOT/config"
+    {
+        printf 'active selection: %s (%s, %s)\nconfig: %s\nESP: %s\n' "$THEME" "$PROFILE" "$RESOLUTION" "$CONFIG" "$ESP"
+        if [[ -x $HOOK ]]; then echo 'update hook: installed'; else echo 'update hook: manual'; fi
+        if [[ $ADAPTER ]]; then echo 'config enrollment: adapter'; else echo 'config enrollment: none requested'; fi
+    } > "$WORK/status"
+    replace_file "$WORK/status" "$STATE_ROOT/status" 644
     if [[ $quiet == no ]]; then
         printf 'Applied %s (%s at %s) to %s\n' "$THEME" "$PROFILE" "$RESOLUTION" "$CONFIG"
         if grep -Eiq '^[[:space:]]*(quiet:[[:space:]]*yes|timeout:[[:space:]]*0)[[:space:]]*$' "$CONFIG"; then
@@ -180,6 +186,7 @@ restore_original() {
     sidonia_merge_appearance "$CONFIG" "$WORK/next" "$original"
     publish_config
     replace_file '' "$STATE_ROOT/config"
+    replace_file '' "$STATE_ROOT/status"
 }
 
 sidonia_rollback() {
