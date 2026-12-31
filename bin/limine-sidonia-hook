@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# The generator owns the boot lock and runs its enrollment hook next.
+command_path=${SIDONIA_COMMAND_PATH:-${SIDONIA_ROOT:-}/usr/local/bin/limine-sidonia}
+if ! "$command_path" hook; then
+    echo 'limine-sidonia: warning: could not refresh appearance; check status before reboot' >&2
+fi
+exit 0

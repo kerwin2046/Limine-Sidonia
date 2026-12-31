@@ -1,108 +1,104 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
 set -Eeuo pipefail
-
-SIDONIA_SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-if test -f "$SIDONIA_SOURCE/lib/common.sh"; then
-    SIDONIA_LIB="$SIDONIA_SOURCE/lib"
-else
-    SIDONIA_LIB="${SIDONIA_INSTALLED_LIB:-/usr/local/share/limine-sidonia/lib}"
-fi
-# shellcheck source=../lib/common.sh
-source "$SIDONIA_LIB/common.sh"
-# shellcheck source=../lib/config.sh
-source "$SIDONIA_LIB/config.sh"
-# shellcheck source=../lib/state.sh
-source "$SIDONIA_LIB/state.sh"
+SIDONIA_SOURCE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+for library in common config state install; do
+    # shellcheck disable=SC1090
+    source "$SIDONIA_SOURCE/lib/$library.sh"
+done
 
 usage() {
     cat <<'EOF'
-limine-sidonia — science-fiction themes for Limine
-
-Usage:
-  limine-sidonia list
-  limine-sidonia status
-  sudo limine-sidonia set THEME --profile 720p|1080p|1440p [--resolution WxH]
-  sudo limine-sidonia apply [--quiet]
-  sudo limine-sidonia rollback
-  sudo limine-sidonia uninstall [--yes] [--purge-state]
+Limine Sidonia — Red Sector
+  ./install.sh [red-sector] [--profile 720p|1080p|1440p] [--no-apply]
+  limine-sidonia list | status
+  limine-sidonia set red-sector --profile 720p|1080p|1440p [--resolution WxH]
+  limine-sidonia apply [--quiet]
+  limine-sidonia rollback
+  limine-sidonia uninstall [--yes] [--purge-state]
+Install/set: [--esp MOUNT] [--config FILE] [--reenroll-command EXECUTABLE]
 EOF
 }
 
-normalize_theme() {
-    case "${1,,}" in
-        red-sector|redsector) printf 'red-sector\n' ;;
-        *) return 1 ;;
-    esac
-}
-
-cmd="${1:-status}"
-if test "$#" -gt 0; then shift; fi
-QUIET=0
-case "$cmd" in
-    --help|-h|help) usage; exit 0 ;;
-    list)
-        for metadata in "$ASSET_ROOT"/*/theme.conf; do
-            test -f "$metadata" || continue
-            id="$(sidonia_theme_value "$metadata" ID)"
-            name="$(sidonia_theme_value "$metadata" NAME)"
-            printf '%-12s %s\n' "$id" "$name"
-        done
-        ;;
-    status)
-        if sidonia_load_state; then
-            printf 'active: %s (%s, %s)\n' "$THEME" "$PROFILE" "$RESOLUTION"
-            printf 'config: %s\n' "$CONFIG"
-            printf 'ESP: %s\n' "$ESP"
-        else
-            printf 'inactive: no theme state at %s\n' "$STATE_ROOT/config"
-        fi
-        ;;
-    set)
-        sidonia_require_root
-        theme=""
-        profile=""
-        resolution=""
-        while test "$#" -gt 0; do
-            case "$1" in
-                --profile) profile="${2:?--profile requires a value}"; shift 2 ;;
-                --resolution) resolution="${2:?--resolution requires WxH}"; shift 2 ;;
-                -*) sidonia_die "unknown option: $1"; exit 2 ;;
-                *) test -z "$theme" || { sidonia_die "too many theme names"; exit 2; }; theme="$1"; shift ;;
-            esac
-        done
-        theme="$(normalize_theme "$theme")" || { sidonia_die "unknown theme; run list"; exit 2; }
-        case "$profile" in
-            720p|1080p|1440p) ;;
-            *) sidonia_die "profile must be 720p, 1080p, or 1440p"; exit 2 ;;
-        esac
-        if test -z "$resolution"; then
-            resolution="$(sidonia_theme_value "$ASSET_ROOT/$theme/theme.conf" "${profile}_RESOLUTION")"
-        fi
-        [[ "$resolution" =~ ^[0-9]+x[0-9]+$ ]] || {
-            sidonia_die "resolution must be WIDTHxHEIGHT"
-            exit 2
-        }
-        sidonia_activate "$theme" "$profile" "$resolution" yes
-        ;;
-    apply)
-        sidonia_require_root
-        while test "$#" -gt 0; do
-            case "$1" in
-                --quiet) QUIET=1; shift ;;
-                *) sidonia_die "unknown option: $1"; exit 2 ;;
-            esac
-        done
-        sidonia_load_state || { test "$QUIET" = 1 && exit 0; sidonia_die "no active theme"; exit 1; }
-        sidonia_activate "$THEME" "$PROFILE" "$RESOLUTION" no >/dev/null
-        ;;
-    rollback|uninstall)
-        sidonia_die "$cmd is not implemented in this build"
-        exit 1
-        ;;
-    *)
-        sidonia_die "unknown command: $cmd"
-        usage >&2
-        exit 2
-        ;;
+cmd=${1:-status}
+if (($#)); then shift; fi
+quiet=no purge=no yes=no no_apply=no theme='' profile='' resolution=''
+case $cmd in
+    -h|--help|help) usage; exit 0 ;;
+    list|status|install|set|apply|rollback|uninstall|hook) ;;
+    *) usage_error "unknown command: $cmd" ;;
 esac
+while (($#)); do
+    case $1 in
+        -h|--help) usage; exit 0 ;;
+        --profile|--esp|--config|--resolution|--reenroll-command)
+            [[ $cmd == install || $cmd == set ]] || usage_error "unexpected option $1"
+            [[ $# -ge 2 && $2 && $2 != -* ]] || usage_error "missing value for $1"
+            case $1 in
+                --profile) profile=$2 ;;
+                --esp) ESP=$2 ;;
+                --config) CONFIG=$2 ;;
+                --resolution) resolution=$2 ;;
+                --reenroll-command) ADAPTER=$2 ;;
+            esac
+            shift ;;
+        --yes|--purge-state)
+            [[ $cmd == uninstall ]] || usage_error "unexpected option $1"
+            if [[ $1 == --yes ]]; then yes=yes; else purge=yes; fi ;;
+        --quiet) [[ $cmd == apply ]] || usage_error 'expected apply'; quiet=yes ;;
+        --no-apply) [[ $cmd == install ]] || usage_error 'expected install'; no_apply=yes ;;
+        red-sector) [[ ! $theme && ( $cmd == install || $cmd == set ) ]] || usage_error 'unexpected theme'; theme=$1 ;;
+        *) usage_error "unknown argument: $1" ;;
+    esac
+    shift
+done
+
+if [[ $cmd == list ]]; then
+    printf 'red-sector   %s\n' "$(sidonia_theme_value "$ASSET_ROOT/red-sector/theme.conf" NAME)"
+    exit 0
+fi
+if [[ $cmd == status ]]; then
+    if [[ -d $STATE_ROOT && ! -x $STATE_ROOT ]]; then fail 'run status with sudo to inspect private backups'; fi
+    read_selection "$STATE_ROOT/config"
+    if [[ $THEME ]]; then
+        printf 'active selection: %s (%s, %s)\nconfig: %s\nESP: %s\n' "$THEME" "$PROFILE" "$RESOLUTION" "$CONFIG" "$ESP"
+        if ! grep -Fxq "$SIDONIA_BLOCK_START" "$CONFIG"; then echo 'theme missing: run apply'; fi
+    else
+        echo 'inactive: no theme selected'
+    fi
+    if [[ -x $HOOK ]]; then echo 'update hook: installed'; else echo 'update hook: manual'; fi
+    printf 'config enrollment adapter: %s\n' "${ADAPTER:-none}"
+    exit 0
+fi
+
+lock_manager
+read_selection "$STATE_ROOT/config"
+begin_transaction
+case $cmd in
+    install|set)
+        if [[ $cmd == set ]]; then
+            [[ $theme && $profile ]] || usage_error 'set requires red-sector --profile PROFILE'
+        fi
+        if [[ $profile ]]; then
+            [[ $profile =~ ^(720|1080|1440)p$ ]] || usage_error 'invalid profile'
+        elif [[ $PROFILE ]]; then
+            profile=$PROFILE
+            resolution=${resolution:-$RESOLUTION}
+        else
+            profile=1080p
+        fi
+        if [[ $cmd == install ]]; then
+            if [[ $no_apply == no ]]; then sidonia_detect_layout; fi
+            runtime_install
+        fi
+        if [[ $no_apply == no ]]; then sidonia_activate "$profile" "$resolution" yes; fi ;;
+    apply|hook)
+        if [[ $cmd == hook ]]; then quiet=yes; fi
+        if [[ $THEME ]]; then
+            if [[ $cmd == hook && $CONFIG != "$ESP/limine.conf" ]]; then fail 'generator target mismatch'; fi
+            sidonia_activate "$PROFILE" "$RESOLUTION" no
+        elif [[ $quiet == no ]]; then fail 'no active selection'; fi ;;
+    rollback) sidonia_rollback ;;
+    uninstall) uninstall ;;
+esac
+committed=yes
