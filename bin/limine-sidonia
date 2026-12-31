@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -Eeuo pipefail
+
+SIDONIA_SOURCE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+if test -f "$SIDONIA_SOURCE/lib/common.sh"; then
+    SIDONIA_LIB="$SIDONIA_SOURCE/lib"
+else
+    SIDONIA_LIB="${SIDONIA_INSTALLED_LIB:-/usr/local/share/limine-sidonia/lib}"
+fi
+# shellcheck source=../lib/common.sh
+source "$SIDONIA_LIB/common.sh"
+# shellcheck source=../lib/config.sh
+source "$SIDONIA_LIB/config.sh"
+# shellcheck source=../lib/state.sh
+source "$SIDONIA_LIB/state.sh"
+
+usage() {
+    cat <<'EOF'
+limine-sidonia — science-fiction themes for Limine
+
+Usage:
+  limine-sidonia list
+  limine-sidonia status
+  sudo limine-sidonia set THEME --profile 720p|1080p|1440p [--resolution WxH]
+  sudo limine-sidonia apply [--quiet]
+  sudo limine-sidonia rollback
+  sudo limine-sidonia uninstall [--yes] [--purge-state]
+EOF
+}
+
+normalize_theme() {
+    case "${1,,}" in
+        red-sector|redsector) printf 'red-sector\n' ;;
+        *) return 1 ;;
+    esac
+}
+
+cmd="${1:-status}"
+if test "$#" -gt 0; then shift; fi
+QUIET=0
+case "$cmd" in
+    --help|-h|help) usage; exit 0 ;;
+    list)
+        for metadata in "$ASSET_ROOT"/*/theme.conf; do
+            test -f "$metadata" || continue
+            id="$(sidonia_theme_value "$metadata" ID)"
+            name="$(sidonia_theme_value "$metadata" NAME)"
+            printf '%-12s %s\n' "$id" "$name"
+        done
+        ;;
+    status)
+        if sidonia_load_state; then
+            printf 'active: %s (%s, %s)\n' "$THEME" "$PROFILE" "$RESOLUTION"
+            printf 'config: %s\n' "$CONFIG"
+            printf 'ESP: %s\n' "$ESP"
+        else
+            printf 'inactive: no theme state at %s\n' "$STATE_ROOT/config"
+        fi
+        ;;
+    set)
+        sidonia_require_root
+        theme=""
+        profile=""
+        resolution=""
+        while test "$#" -gt 0; do
+            case "$1" in
+                --profile) profile="${2:?--profile requires a value}"; shift 2 ;;
+                --resolution) resolution="${2:?--resolution requires WxH}"; shift 2 ;;
+                -*) sidonia_die "unknown option: $1"; exit 2 ;;
+                *) test -z "$theme" || { sidonia_die "too many theme names"; exit 2; }; theme="$1"; shift ;;
+            esac
+        done
+        theme="$(normalize_theme "$theme")" || { sidonia_die "unknown theme; run list"; exit 2; }
+        case "$profile" in
+            720p|1080p|1440p) ;;
+            *) sidonia_die "profile must be 720p, 1080p, or 1440p"; exit 2 ;;
+        esac
+        if test -z "$resolution"; then
+            resolution="$(sidonia_theme_value "$ASSET_ROOT/$theme/theme.conf" "${profile}_RESOLUTION")"
+        fi
+        [[ "$resolution" =~ ^[0-9]+x[0-9]+$ ]] || {
+            sidonia_die "resolution must be WIDTHxHEIGHT"
+            exit 2
+        }
+        sidonia_activate "$theme" "$profile" "$resolution" yes
+        ;;
+    apply)
+        sidonia_require_root
+        while test "$#" -gt 0; do
+            case "$1" in
+                --quiet) QUIET=1; shift ;;
+                *) sidonia_die "unknown option: $1"; exit 2 ;;
+            esac
+        done
+        sidonia_load_state || { test "$QUIET" = 1 && exit 0; sidonia_die "no active theme"; exit 1; }
+        sidonia_activate "$THEME" "$PROFILE" "$RESOLUTION" no >/dev/null
+        ;;
+    rollback|uninstall)
+        sidonia_die "$cmd is not implemented in this build"
+        exit 1
+        ;;
+    *)
+        sidonia_die "unknown command: $cmd"
+        usage >&2
+        exit 2
+        ;;
+esac
