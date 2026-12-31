@@ -48,12 +48,12 @@ replace_file() {
     [[ ! -L $dst && ( ! -e $dst || -f $dst ) ]] || fail "unsafe destination: $dst"
     if [[ -f $dst ]]; then
         if [[ $src ]] && cmp -s -- "$src" "$dst" && [[ $mode != 755 || -x $dst ]]; then return 0; fi
-        old=$(mktemp "$dst.old.XXXXXXXX")
+        old=$(mktemp "$dst.old.XXXXXXXX.disabled")
         temps+=("$old")
         cp -p -- "$dst" "$old"
     fi
     if [[ $src ]]; then
-        temp=$(mktemp "$dst.new.XXXXXXXX")
+        temp=$(mktemp "$dst.new.XXXXXXXX.disabled")
         temps+=("$temp")
         cp -- "$src" "$temp"
         if [[ $mode == esp ]]; then
@@ -86,7 +86,7 @@ finish_transaction() {
             printf 'Automatic recovery failed; do not reboot. Rescue files: %s\n' "$WORK" >&2
             exit 1
         fi
-        rc=1
+        if ((rc != 2)); then rc=1; fi
     fi
     rm -f -- "${temps[@]}"
     if [[ $committed != yes ]]; then
@@ -108,7 +108,22 @@ snapshot() {
     replace_file "$WORK/config.before" "$dst/config.before"
     sidonia_extract_appearance "$WORK/config.before" "$WORK/appearance"
     replace_file "$WORK/appearance" "$dst/appearance.conf"
-    if [[ -f $STATE_ROOT/config ]]; then replace_file "$STATE_ROOT/config" "$dst/state.before"; fi
+    if [[ -f $STATE_ROOT/config ]]; then
+        replace_file "$STATE_ROOT/config" "$dst/state.before"
+        replace_file "$STATE_ROOT/active.block" "$dst/active.block"
+        replace_file "$STATE_ROOT/active.png" "$dst/active.png"
+        replace_file "$STATE_ROOT/base.conf" "$dst/base.conf"
+    fi
+}
+
+save_point() {
+    local backup
+    make_directory "$STATE_ROOT/backups"
+    backup=$(mktemp -d "$STATE_ROOT/backups/point.XXXXXXXX")
+    created_dirs+=("$backup")
+    snapshot "$backup"
+    printf '%s\n' "$backup" > "$WORK/pointer"
+    replace_file "$WORK/pointer" "$STATE_ROOT/last-backup"
 }
 
 prepare_config() {
@@ -131,39 +146,71 @@ publish_config() {
     fi
 }
 
+# A directory marker alone cannot authorize replacing arbitrary files inside.
+check_wallpaper() {
+    local target=$ASSETS/red-sector/$1.png receipt=$STATE_ROOT/$1.b2 actual
+    if [[ -e $target || -L $target ]]; then
+        [[ -f $target && ! -L $target && -f $receipt ]] || fail "unmanaged wallpaper: $target"
+        actual=$(b2sum < "$target")
+        [[ ${actual%% *} == "$(<"$receipt")" ]] || fail "modified wallpaper: $target"
+    fi
+}
+
 sidonia_activate() {
-    local profile=$1 resolution=$2 record=$3 backup digest native
+    local profile=$1 resolution=$2 record=$3 saved=${4:-} digest native block image
     local source=$ASSET_ROOT/red-sector
     prepare_config
-    validate_assets "$source"
-    native=$(sidonia_theme_value "$source/theme.conf" "${profile}_RESOLUTION")
-    resolution=${resolution:-$native}
+    if [[ ! $saved ]]; then
+        validate_assets "$source"
+        native=$(sidonia_theme_value "$source/theme.conf" "${profile}_RESOLUTION")
+        [[ $native =~ ^[1-9][0-9]{0,4}x[1-9][0-9]{0,4}$ ]] || fail 'invalid theme resolution'
+        resolution=${resolution:-$native}
+    fi
     [[ $resolution =~ ^[1-9][0-9]{0,4}x[1-9][0-9]{0,4}$ ]] || usage_error 'invalid resolution; use WIDTHxHEIGHT'
-    if (( ${resolution%x*} < ${native%x*} || ${resolution#*x} < ${native#*x} )); then
+    if [[ ! $saved ]] && (( ${resolution%x*} < ${native%x*} || ${resolution#*x} < ${native#*x} )); then
         echo 'Warning: selected canvas exceeds requested resolution' >&2
     fi
     if [[ ! $THEME ]]; then
         if grep -Fxq "$SIDONIA_BLOCK_START" "$CONFIG"; then fail 'managed config without matching local state'; fi
-        snapshot "$STATE_ROOT/original"
+        if [[ ! -d $STATE_ROOT/original ]]; then snapshot "$STATE_ROOT/original"; fi
+        sidonia_extract_appearance "$WORK/config.before" "$WORK/base.conf"
+        replace_file "$WORK/base.conf" "$STATE_ROOT/base.conf"
+    elif [[ $saved && $saved != "$STATE_ROOT" ]]; then
+        replace_file "$saved/base.conf" "$STATE_ROOT/base.conf"
     fi
     if [[ $record == yes && ( $profile != "$PROFILE" || $resolution != "$RESOLUTION" ) ]]; then
-        make_directory "$STATE_ROOT/backups"
-        backup=$(mktemp -d "$STATE_ROOT/backups/point.XXXXXXXX")
-        created_dirs+=("$backup")
-        snapshot "$backup"
-        printf '%s\n' "$backup" > "$WORK/pointer"
-        replace_file "$WORK/pointer" "$STATE_ROOT/last-backup"
+        save_point
     fi
     THEME=red-sector PROFILE=$profile RESOLUTION=$resolution
     make_directory "$ASSETS"
     printf 'limine-sidonia-v1\n' > "$WORK/owner"
     replace_file "$WORK/owner" "$ASSETS/.owner" esp
     make_directory "$ASSETS/$THEME"
-    replace_file "$source/$profile.png" "$ASSETS/$THEME/$profile.png" esp
+    # Keep the exact rendered palette and image together: the packaged theme
+    # can change between a switch and a later rollback or kernel refresh.
+    if [[ $saved ]]; then
+        image=$saved/active.png
+        block=$saved/active.block
+    else
+        image=$source/$profile.png
+        digest=$(b2sum < "$image")
+        block=$WORK/active.block
+        sidonia_render_block "$source/theme.conf" "$PROFILE" "$RESOLUTION" \
+            "boot():/limine-sidonia/$THEME" "#${digest%% *}" > "$block"
+    fi
+    check_wallpaper "$profile"
+    replace_file "$image" "$ASSETS/$THEME/$profile.png" esp
     digest=$(b2sum < "$ASSETS/$THEME/$profile.png")
-    sidonia_merge_config "$CONFIG" "$WORK/next" "$source/theme.conf" "$PROFILE" "$RESOLUTION" \
-        "boot():/limine-sidonia/$THEME" "#${digest%% *}"
+    grep -Fxq "wallpaper: boot():/limine-sidonia/$THEME/$profile.png#${digest%% *}" "$block" ||
+        fail 'saved appearance and wallpaper checksum disagree'
+    printf '%s\n' "${digest%% *}" > "$WORK/receipt"
+    replace_file "$WORK/receipt" "$STATE_ROOT/$profile.b2"
+    sidonia_merge_appearance "$CONFIG" "$WORK/next" "$block"
     publish_config
+    if [[ $saved != "$STATE_ROOT" ]]; then
+        replace_file "$block" "$STATE_ROOT/active.block"
+        replace_file "$image" "$STATE_ROOT/active.png"
+    fi
     write_selection > "$WORK/state"
     replace_file "$WORK/state" "$STATE_ROOT/config"
     {
@@ -181,23 +228,27 @@ sidonia_activate() {
 }
 
 restore_original() {
-    local original=$STATE_ROOT/original/appearance.conf
+    local original=$STATE_ROOT/base.conf
     [[ -f $original ]] || fail 'missing original appearance snapshot'
     sidonia_merge_appearance "$CONFIG" "$WORK/next" "$original"
     publish_config
     replace_file '' "$STATE_ROOT/config"
     replace_file '' "$STATE_ROOT/status"
+    replace_file '' "$STATE_ROOT/active.block"
+    replace_file '' "$STATE_ROOT/active.png"
+    replace_file '' "$STATE_ROOT/base.conf"
 }
 
 sidonia_rollback() {
     local backup
-    [[ $THEME && -f $STATE_ROOT/last-backup ]] || fail 'no rollback snapshot'
+    [[ -f $STATE_ROOT/last-backup ]] || fail 'no rollback snapshot'
     backup=$(<"$STATE_ROOT/last-backup")
     safe_path "$backup"
     [[ ${backup%/*} == "$STATE_ROOT/backups" && -f $backup/appearance.conf ]] || fail 'invalid rollback snapshot'
     if [[ -f $backup/state.before ]]; then
         read_selection "$backup/state.before"
-        sidonia_activate "$PROFILE" "$RESOLUTION" no
+        if [[ ! -f $manifest && ! -f $STATE_ROOT/config ]]; then runtime_install; fi
+        sidonia_activate "$PROFILE" "$RESOLUTION" no "$backup"
     else
         prepare_config
         restore_original
@@ -209,9 +260,11 @@ sidonia_rollback() {
 
 remove_assets() {
     local profile
-    [[ -f $ASSETS/.owner ]] || return 0
     for profile in 720p 1080p 1440p; do
+        [[ -f $STATE_ROOT/$profile.b2 ]] || continue
+        check_wallpaper "$profile"
         replace_file '' "$ASSETS/red-sector/$profile.png"
+        replace_file '' "$STATE_ROOT/$profile.b2"
     done
     replace_file '' "$ASSETS/.owner"
 }

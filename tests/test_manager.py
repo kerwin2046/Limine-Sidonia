@@ -104,6 +104,29 @@ class ManagerTest(unittest.TestCase):
         self.assertNotEqual(self.s.run("apply", check=False).returncode, 0)
         self.assertEqual(self.s.config.read_text(), bad)
 
+    def test_sandbox_rejects_redirected_lock_before_opening_it(self):
+        file = self.s.root / 'unrelated'
+        file.write_text('keep')
+        (self.s.state / 'lock').symlink_to(file)
+        result = self.s.run('set', 'red-sector', '--profile', '720p', check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(file.read_text(), 'keep')
+
+    def test_saved_path_cannot_hide_new_higher_priority_config(self):
+        self.s.run("set", "red-sector", "--profile", "720p")
+        before = self.s.config.read_bytes()
+        other = self.s.esp / "limine/limine.conf"
+        other.parent.mkdir()
+        other.write_text("/Another\n")
+        p = self.s.run("set", "red-sector", "--profile", "1440p", check=False)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertEqual(before, self.s.config.read_bytes())
+        self.assertEqual(other.read_text(), "/Another\n")
+
+    def test_usage_errors_keep_exit_status(self):
+        for args in [("--profile", "4k"), ("--profile", "720p", "--resolution", "0x500")]:
+            self.assertEqual(self.s.run("set", "red-sector", *args, check=False).returncode, 2)
+
     def test_failed_atomic_write_keeps_original_config(self):
         before = self.s.config.read_bytes()
         wrapper = self.s.root / "mv"

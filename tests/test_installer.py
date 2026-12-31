@@ -58,6 +58,50 @@ class InstallerTest(unittest.TestCase):
         self.assertNotIn('managed block', self.s.config.read_text())
         self.assertFalse(self.hook.exists())
 
+    def test_uninstall_can_be_undone_from_checkout_without_stale_entries(self):
+        self.call(self.install, '--profile', '720p')
+        self.call(self.cli, 'uninstall', '--yes')
+        self.s.config.write_text(self.s.config.read_text().replace('fixture.efi', 'latest.efi'))
+        self.call(ROOT / 'bin/limine-sidonia', 'rollback')
+        self.assertIn('latest.efi', self.s.entries())
+        self.assertIn('720p.png', self.s.config.read_text())
+        self.assertTrue(self.hook.is_file())
+        self.assertIn('720p', self.call(self.cli, 'status').stdout)
+        self.call(self.cli, 'rollback', ok=False)
+
+    def test_installed_upgrade_restores_missing_hook(self):
+        self.call(self.install)
+        self.hook.unlink()
+        self.call(self.cli, 'install')
+        self.s.config.write_text('/New kernel\n')
+        self.call(self.hook)
+        self.assertIn('1080p.png', self.s.config.read_text())
+        self.assertTrue(self.s.config.read_text().endswith('/New kernel\n'))
+
+    def test_no_apply_cannot_silently_forget_adapter(self):
+        self.call(self.install, '--no-apply', '--reenroll-command', '/not-saved', ok=False)
+        self.assertFalse(self.cli.exists())
+
+    def test_enrollment_failure_never_leaves_executable_hook_backups(self):
+        import hashlib
+
+        self.call(self.install)
+        manifest = self.s.root / 'usr/local/share/limine-sidonia/install-manifest'
+        current = hashlib.sha256(self.hook.read_bytes()).hexdigest()
+        self.hook.write_bytes(self.hook.read_bytes() + b'\n# prior release\n')
+        previous = hashlib.sha256(self.hook.read_bytes()).hexdigest()
+        manifest.write_text(manifest.read_text().replace(f'{current}  hook\n', f'{previous}  hook\n'))
+        adapter = self.s.root / 'refuse'
+        adapter.write_text('''#!/bin/bash
+for hook in "$SIDONIA_HOOK_DIR"/*; do
+    if [[ -x $hook && $hook != *.disabled ]]; then echo "$hook" >> "$SIDONIA_ROOT/runnable"; fi
+done
+exit 5
+''')
+        adapter.chmod(0o755)
+        self.call(self.install, '--profile', '720p', '--reenroll-command', str(adapter), ok=False)
+        self.assertEqual((self.s.root / 'runnable').read_text().splitlines(), [str(self.hook)] * 2)
+
     def test_hook_failure_and_busy_lock_are_nonfatal(self):
         self.call(self.install)
         with (self.s.state / 'lock').open('r') as lock:

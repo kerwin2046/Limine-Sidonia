@@ -29,18 +29,21 @@ safe_path() {
 
 lock_manager() {
     [[ -n $ROOT || $EUID == 0 ]] || fail 'run this command with sudo'
-    safe_path "$STATE_ROOT"
+    safe_path "$STATE_ROOT/lock"
+    safe_path "$STATE_ROOT/original"
+    safe_path "$STATE_ROOT/backups"
     safe_path "$HOOK_DIR"
     safe_path "$RUNTIME"
     safe_path "$(dirname -- "$COMMAND_PATH")"
     if [[ -x $GENERATOR && $cmd != hook ]]; then
+        safe_path "$ROOT/run/lock/boot-partition.lock"
         mkdir -p "$ROOT/run/lock"
-        exec 8>"$ROOT/run/lock/boot-partition.lock"
+        exec 8>>"$ROOT/run/lock/boot-partition.lock"
         flock -n 8 || fail 'boot partition is busy'
     fi
     mkdir -p -- "$STATE_ROOT"
     chmod 711 "$STATE_ROOT"
-    exec 9>"$STATE_ROOT/lock"
+    exec 9>>"$STATE_ROOT/lock"
     flock -n 9 || fail 'another theme operation is running'
 }
 
@@ -87,11 +90,20 @@ sidonia_detect_layout() {
     if [[ -n $SAVED_CONFIG && ( $CONFIG != "$SAVED_CONFIG" || $ESP != "$SAVED_ESP" ) ]]; then
         fail 'cannot switch ESP/config while a theme is active'
     fi
+    # An explicit path resolves discovery uncertainty, not firmware precedence.
+    # A subsequent generator run may have created a higher-priority file.
+    for path in "${candidates[@]}"; do
+        if [[ $path == "$CONFIG" ]]; then
+            # We cannot infer the running EFI application's directory from
+            # the alphabetical order of EFI/* on a mounted ESP.
+            if [[ $path == "$ESP"/EFI/* ]]; then continue; fi
+            break
+        fi
+        if [[ $CONFIG == "$ESP"/EFI/* && $path != "$ESP"/EFI/* ]]; then break; fi
+        fail "ambiguous ESP: $path may shadow $CONFIG"
+    done
     if [[ -x $GENERATOR && $CONFIG == "$ESP/limine.conf" ]]; then
         [[ ! $configured || $ROOT$configured == "$ESP" ]] || fail 'generator ESP mismatch'
-        for path in "${candidates[@]}"; do
-            [[ $path == "$CONFIG" ]] || fail 'ambiguous generator config; another limine.conf may take priority'
-        done
     fi
     ASSETS=$ESP/limine-sidonia
     safe_path "$ASSETS"
@@ -117,6 +129,14 @@ configure_enrollment() {
         [[ -f $ADAPTER && -x $ADAPTER ]] || fail 'missing enrollment adapter'
     elif [[ $secure != 0 || ( $enabled && $enabled != no ) ]]; then
         fail 'Secure Boot or config enrollment requires an explicit --reenroll-command adapter'
+    elif [[ -x $HOOK_DIR/90-limine-enroll-config ]]; then
+        # The stock generator may ship an unconditional post hook, even with
+        # enrollment off. Only recognize the unchanged distribution loader.
+        if [[ ! $HOOK_DIR/90-limine-enroll-config -ef $ROOT/usr/bin/limine-enroll-config ||
+              $CONFIG != "$ESP/limine.conf" ]] ||
+            ! cmp -s "$ROOT/usr/share/limine/BOOTX64.EFI" "$ESP/EFI/limine/limine_x64.efi"; then
+            fail 'cannot establish enrollment status; supply --reenroll-command'
+        fi
     fi
 }
 

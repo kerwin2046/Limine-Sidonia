@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Manifest entries are identifiers, never paths supplied to rm by a file.
-files=(bin/limine-sidonia lib/{config,common,state,install}.sh themes/red-sector/{theme.conf,SHA256SUMS,720p.png,1080p.png,1440p.png} LICENSE NOTICE.md)
+files=(bin/limine-sidonia bin/limine-sidonia-hook lib/{config,common,state,install}.sh themes/red-sector/{theme.conf,SHA256SUMS,720p.png,1080p.png,1440p.png} LICENSE NOTICE.md)
 manifest=$RUNTIME/install-manifest
 
 managed_file() {
@@ -74,13 +74,14 @@ uninstall() {
     fi
     if [[ $THEME ]]; then
         prepare_config
+        if [[ $purge != yes ]]; then save_point; fi
         restore_original
         remove_assets
     elif [[ ! -f $manifest && ! -d $STATE_ROOT/original ]]; then
         fail 'no installation found'
     fi
     runtime_remove
-    replace_file '' "$STATE_ROOT/last-backup"
+    if [[ $purge == yes ]]; then replace_file '' "$STATE_ROOT/last-backup"; fi
 }
 
 # Only empty owned directories may disappear. The lock inode must remain stable.

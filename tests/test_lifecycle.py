@@ -50,6 +50,34 @@ class LifecycleTest(unittest.TestCase):
         self.assertTrue((self.s.state / "original/config.before").exists())
         self.assertFalse((self.s.esp / "limine-sidonia").exists())
 
+    def test_reinstall_keeps_first_rescue_copy_and_restores_latest_base(self):
+        before = self.s.config.read_bytes()
+        self.s.run('set', 'red-sector', '--profile', '720p')
+        self.s.run('uninstall', '--yes')
+        self.s.config.write_text('term_background: 010203\n/New Linux\n')
+        self.s.run('set', 'red-sector', '--profile', '1080p')
+        self.s.run('rollback')
+        self.assertEqual(self.s.config.read_text(), 'term_background: 010203\n/New Linux\n')
+        self.assertEqual((self.s.state / 'original/config.before').read_bytes(), before)
+
+    def test_uninstall_preserves_unowned_profile_and_rejects_modified_wallpaper(self):
+        self.s.run('set', 'red-sector', '--profile', '720p')
+        directory = self.s.esp / 'limine-sidonia/red-sector'
+        foreign = directory / '1080p.png'
+        foreign.write_bytes(b'personal')
+        result = self.s.run('set', 'red-sector', '--profile', '1080p', check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(foreign.read_bytes(), b'personal')
+        owned = directory / '720p.png'
+        original = owned.read_bytes()
+        owned.write_bytes(b'edited')
+        self.assertNotEqual(self.s.run('uninstall', '--yes', check=False).returncode, 0)
+        self.assertEqual(owned.read_bytes(), b'edited')
+        owned.write_bytes(original)
+        self.s.run('uninstall', '--yes')
+        self.assertEqual(foreign.read_bytes(), b'personal')
+        self.assertFalse(owned.exists())
+
     def test_purge_state_requires_explicit_noninteractive_confirmation(self):
         self.s.run("set", "red-sector", "--profile", "1080p")
         result = self.s.run("uninstall", "--purge-state", check=False)
@@ -128,6 +156,35 @@ class LifecycleTest(unittest.TestCase):
         previous = self.s.config.read_bytes()
         self.assertNotEqual(self.s.run("rollback", check=False).returncode, 0)
         self.assertEqual(self.s.config.read_bytes(), previous)
+
+    def test_unknown_enrollment_hook_requires_adapter_even_with_secure_boot_off(self):
+        hook = self.s.hooks / '90-limine-enroll-config'
+        hook.touch(mode=0o755)
+        before = self.s.config.read_bytes()
+        result = self.s.run('set', 'red-sector', '--profile', '720p', check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('enroll', result.stderr)
+        self.assertEqual(self.s.config.read_bytes(), before)
+
+    def test_rollback_pins_art_and_palette_across_upgrade(self):
+        self.s.run('set', 'red-sector', '--profile', '720p')
+        original = self.s.config.read_bytes()
+        self.s.run('set', 'red-sector', '--profile', '1440p')
+        theme = self.s.assets / 'red-sector'
+        metadata = theme / 'theme.conf'
+        metadata.write_text(metadata.read_text().replace('e8e6df', '123456'))
+        artwork = theme / '720p.png'
+        artwork.write_bytes(b'new version')
+        manifest = theme / 'SHA256SUMS'
+        lines = manifest.read_text().splitlines()
+        lines[0] = hashlib.sha256(artwork.read_bytes()).hexdigest() + '  720p.png'
+        manifest.write_text('\n'.join(lines) + '\n')
+        self.s.run('set', 'red-sector', '--profile', '1440p')
+        self.s.run('rollback')
+        self.assertEqual(self.s.config.read_bytes(), original)
+        self.assertEqual((self.s.esp / 'limine-sidonia/red-sector/720p.png').read_bytes(), b'fake-720p-png')
+        self.s.run('apply')
+        self.assertEqual(self.s.config.read_bytes(), original)
 
     def test_successful_enrollment_runs_after_final_merge(self):
         marker = self.s.root / "enrolled-config.sha"

@@ -9,12 +9,15 @@ Before making a change, identify the active ESP and config, keep an external cop
 3. Only if you have a separate recovery copy, `sudo limine-sidonia uninstall --yes --purge-state` also deletes original and historical backups. It is irreversible. A lock file can remain.
 4. If a hook or enrollment error occurs, **do not reboot** until the active configuration, referenced files and any enrolled hash are consistent. If automatic recovery failed, keep the printed recovery directory. It contains `config.before` from immediately before the failed edit. The adapter must also succeed on the restored bytes.
 
+After a normal uninstall you can undo it once by running `sudo ./bin/limine-sidonia rollback` from the trusted source checkout. This reinstalls the runtime and restores the exact saved wallpaper and display options over the current entries. Purge removes this option. `apply` reuses the stored image and appearance; to pick up new artwork run the installer again.
+
 ## If the graphical menu or boot fails
 
 Use firmware boot selection to reach a known-good loader or Linux live media. Unlock and mount the installed root and the correct ESP following your distribution's instructions. Back up the failed config before editing it. Paths below refer to the mounted installation, not the rescue environment.
 
 - To stop theme refresh, disable execute permission on `/etc/boot/hooks/post.d/85-limine-sidonia`. Do not disable the distribution's enrollment hook.
+- The first rescue copy is retained across reinstalls. For the current installation use `base.conf` in `/var/lib/limine-sidonia/` for its pre-theme appearance when available. If a wallpaper was edited externally, save your copy elsewhere and restore the managed file before uninstalling. The manager won't delete unrecognized profiles.
 - Inspect `/var/lib/limine-sidonia/config` for the saved ESP/config mapping. The original snapshot is `original/config.before`; `original/appearance.conf` contains only saved display directives. Other snapshots are under `backups/`.
-- Prefer repairing **only** the section between the `limine-sidonia managed block` markers before the first `/` entry. Remove that block and reinsert the original appearance lines there. Leave entries, timeout, default and kernel options intact.
+- Prefer repairing **only** the section between the `limine-sidonia managed block` markers before the first `/` entry. Remove that block and reinsert the saved appearance lines for the current installation there. Leave entries, timeout, default and kernel options intact.
 - Restore a complete `config.before` from live media only when its entries and paths still match the installed kernels, UKIs and other systems. After updates, an older file may no longer boot. Otherwise regenerate using the installed system's normal tools with the theme hook disabled.
 - Complete your normal re-enrollment/signing procedure if applicable. Verify both boot paths and the firmware fallback before leaving recovery. Once Linux runs again, uninstall or reapply from a trusted checkout. File replacement and rollback cover normal command failures, not power loss or damaged FAT volumes.

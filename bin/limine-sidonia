@@ -43,7 +43,7 @@ while (($#)); do
                 --esp) ESP=$2 ;;
                 --config) CONFIG=$2 ;;
                 --resolution) resolution=$2 ;;
-                --reenroll-command) ADAPTER=$2 ;;
+                --reenroll-command) ADAPTER=$2; adapter_option=yes ;;
             esac
             shift ;;
         --yes|--purge-state)
@@ -78,6 +78,9 @@ if [[ $cmd == status ]]; then
     exit 0
 fi
 
+if [[ $no_apply == yes && ( $theme || $profile || $resolution || ${adapter_option:-} ) ]]; then
+    usage_error '--no-apply does not accept theme, resolution or enrollment options'
+fi
 lock_manager
 read_selection "$STATE_ROOT/config"
 begin_transaction
@@ -103,7 +106,7 @@ case $cmd in
         if [[ $cmd == hook ]]; then quiet=yes; fi
         if [[ $THEME ]]; then
             if [[ $cmd == hook && $CONFIG != "$ESP/limine.conf" ]]; then fail 'generator target mismatch'; fi
-            sidonia_activate "$PROFILE" "$RESOLUTION" no
+            sidonia_activate "$PROFILE" "$RESOLUTION" no "$STATE_ROOT"
         elif [[ $quiet == no ]]; then fail 'no active selection'; fi ;;
     rollback) sidonia_rollback ;;
     uninstall) uninstall ;;
