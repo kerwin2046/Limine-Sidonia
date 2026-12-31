@@ -1,101 +1,136 @@
 #!/usr/bin/env bash
-# Shared paths, errors, and sandbox-safe host detection.
+# SPDX-License-Identifier: Apache-2.0
 
-SIDONIA_VERSION=0.1.0
-STATE_ROOT="${SIDONIA_STATE_ROOT:-/var/lib/limine-sidonia}"
-ASSET_ROOT="${SIDONIA_ASSET_ROOT:-/usr/local/share/limine-sidonia/themes}"
-COMMAND_PATH="${SIDONIA_COMMAND_PATH:-/usr/local/bin/limine-sidonia}"
-HOOK_DIR="${SIDONIA_HOOK_DIR:-/etc/boot/hooks/post.d}"
-DEFAULT_LIMINE="${SIDONIA_DEFAULT_LIMINE:-/etc/default/limine}"
-INSTALLED_LIB="${SIDONIA_INSTALLED_LIB:-/usr/local/share/limine-sidonia/lib}"
+export LC_ALL=C
+umask 077
+fail() { printf 'limine-sidonia: %s\n' "$*" >&2; exit 1; }
+usage_error() { printf 'limine-sidonia: %s\n' "$*" >&2; exit 2; }
 
-sidonia_die() {
-    printf 'limine-sidonia: %s\n' "$*" >&2
-    return 1
+# A staging root redirects *all* system paths together for offline testing.
+ROOT=${SIDONIA_ROOT:-}
+if [[ -n $ROOT ]]; then
+    [[ $ROOT == /* && $ROOT != / && -d $ROOT && $(realpath -- "$ROOT") == "$ROOT" ]] || fail 'invalid staging root'
+fi
+STATE_ROOT=${SIDONIA_STATE_ROOT:-$ROOT/var/lib/limine-sidonia}
+HOOK_DIR=${SIDONIA_HOOK_DIR:-$ROOT/etc/boot/hooks/post.d}
+HOOK=$HOOK_DIR/85-limine-sidonia
+DEFAULT_LIMINE=${SIDONIA_DEFAULT_LIMINE:-$ROOT/etc/default/limine}
+COMMAND_PATH=${SIDONIA_COMMAND_PATH:-$ROOT/usr/local/bin/limine-sidonia}
+RUNTIME=$ROOT/usr/local/share/limine-sidonia
+ASSET_ROOT=${SIDONIA_ASSET_ROOT:-$SIDONIA_SOURCE/themes}
+GENERATOR=$ROOT/usr/bin/limine-entry-tool
+ESP=${SIDONIA_ESP:-}
+CONFIG=${SIDONIA_CONFIG:-}
+ADAPTER=${SIDONIA_REENROLL_COMMAND:-}
+
+safe_path() {
+    [[ $1 == "$ROOT"/* && $1 != / && $1 != *[$'\n\r\t']* && $(realpath -m -- "$1") == "$1" ]] || fail "unsafe path: $1"
 }
 
-sidonia_require_root() {
-    if test "${SIDONIA_SKIP_ROOT_CHECK:-0}" != 1 && test "${EUID:-$(id -u)}" -ne 0; then
-        sidonia_die "this command modifies the boot partition; run with sudo"
+lock_manager() {
+    [[ -n $ROOT || $EUID == 0 ]] || fail 'run this command with sudo'
+    safe_path "$STATE_ROOT"
+    safe_path "$HOOK_DIR"
+    safe_path "$RUNTIME"
+    safe_path "$(dirname -- "$COMMAND_PATH")"
+    if [[ -x $GENERATOR && $cmd != hook ]]; then
+        mkdir -p "$ROOT/run/lock"
+        exec 8>"$ROOT/run/lock/boot-partition.lock"
+        flock -n 8 || fail 'boot partition is busy'
     fi
+    mkdir -p -- "$STATE_ROOT"
+    chmod 700 "$STATE_ROOT"
+    exec 9>"$STATE_ROOT/lock"
+    flock -n 9 || fail 'another theme operation is running'
 }
 
-sidonia_load_state() {
-    local FILE="$STATE_ROOT/config"
-    test -f "$FILE" || return 1
-    # State is root-owned key=value data; never source it as shell code.
-    THEME="$(awk -F= '$1=="THEME" {print substr($0, index($0,"=")+1); exit}' "$FILE")"
-    PROFILE="$(awk -F= '$1=="PROFILE" {print substr($0, index($0,"=")+1); exit}' "$FILE")"
-    RESOLUTION="$(awk -F= '$1=="RESOLUTION" {print substr($0, index($0,"=")+1); exit}' "$FILE")"
-    test -n "${ESP:-}" || ESP="$(awk -F= '$1=="ESP" {print substr($0, index($0,"=")+1); exit}' "$FILE")"
-    test -n "${CONFIG:-}" || CONFIG="$(awk -F= '$1=="CONFIG" {print substr($0, index($0,"=")+1); exit}' "$FILE")"
-    REENROLL_MODE="${REENROLL_MODE:-$(awk -F= '$1=="REENROLL_MODE" {print substr($0, index($0,"=")+1); exit}' "$FILE")}"
-    REENROLL_COMMAND="${REENROLL_COMMAND:-$(awk -F= '$1=="REENROLL_COMMAND" {print substr($0, index($0,"=")+1); exit}' "$FILE")}"
+# Do not evaluate arbitrary shell from generator settings.
+setting() {
+    [[ -f $DEFAULT_LIMINE ]] || return 0
+    awk -v key="$1" '$0 ~ "^[ \t]*(export[ \t]+)?" key "[ \t]*=" {
+        sub(/^[^=]*=[ \t]*/, ""); sub(/[ \t]+#.*/, ""); gsub(/[\042\047 \t]/, ""); val=$0
+    } END {print val}' "$DEFAULT_LIMINE"
 }
 
 sidonia_detect_layout() {
-    ESP="${ESP:-${SIDONIA_ESP:-}}"
-    CONFIG="${CONFIG:-${SIDONIA_CONFIG:-}}"
-
-    if test -z "$ESP" && test -n "$CONFIG"; then
-        case "$CONFIG" in
-            /boot/*) ESP=/boot ;;
-            /boot/efi/*) ESP=/boot/efi ;;
-            /efi/*) ESP=/efi ;;
-        esac
+    local path configured
+    local -a candidates=()
+    configured=$(setting ESP_PATH)
+    if [[ -z $ESP && -n $configured ]]; then ESP=$ROOT$configured; fi
+    if [[ -z $ESP ]]; then
+        for path in "$ROOT/boot/efi" "$ROOT/efi" "$ROOT/boot"; do
+            if [[ $CONFIG && $CONFIG != "$path"/* ]]; then continue; fi
+            if [[ $(findmnt -n -o FSTYPE -M "$path" 2>/dev/null) == vfat ]]; then candidates+=("$path"); fi
+        done
+        ((${#candidates[@]} == 1)) || fail 'missing or ambiguous FAT ESP; specify --esp and --config'
+        ESP=${candidates[0]}
     fi
-    if test -z "$ESP" && test -f "$DEFAULT_LIMINE"; then
-        local configured
-        configured="$(awk -F= '/^[[:space:]]*ESP_PATH=/ {v=$2; gsub(/["[:space:]]/, "", v); print v; exit}' "$DEFAULT_LIMINE")"
-        test -z "$configured" || ESP="$configured"
+    safe_path "$ESP"
+    [[ -d $ESP ]] || fail "missing ESP: $ESP"
+    if [[ -z $ROOT ]]; then
+        [[ $(findmnt -n -o FSTYPE -M "$ESP") == vfat ]] || fail 'ESP is not a mounted FAT filesystem'
     fi
-    if test -z "$ESP" && test "${SIDONIA_SKIP_ROOT_CHECK:-0}" = 1; then
-        sidonia_die "explicit SIDONIA_ESP and SIDONIA_CONFIG are required in test sandbox mode"
+    candidates=()
+    for path in "$ESP"/EFI/*/limine.conf "$ESP"/boot/limine/limine.conf "$ESP"/boot/limine.conf "$ESP"/limine/limine.conf "$ESP"/limine.conf; do
+        [[ -f $path ]] && candidates+=("$path")
+    done
+    if [[ -z $CONFIG ]]; then
+        ((${#candidates[@]} == 1)) || fail 'missing or ambiguous limine.conf on ESP; specify --config'
+        CONFIG=${candidates[0]}
     fi
-    if test -z "$ESP"; then
-        local candidate
-        for candidate in /boot/efi /efi /boot; do
-            if test -d "$candidate" && findmnt -n -o FSTYPE "$candidate" 2>/dev/null | grep -qi '^vfat$'; then
-                ESP="$candidate"
-                break
-            fi
+    safe_path "$CONFIG"
+    [[ -f $CONFIG && $CONFIG == "$ESP"/* ]] || fail 'config must be on selected ESP'
+    case ${CONFIG#"$ESP/"} in
+        limine.conf|boot/limine.conf|boot/limine/limine.conf|limine/limine.conf|EFI/limine/limine.conf|EFI/BOOT/limine.conf) ;;
+        *) fail 'unsupported config location on ESP' ;;
+    esac
+    if [[ -n $SAVED_CONFIG && ( $CONFIG != "$SAVED_CONFIG" || $ESP != "$SAVED_ESP" ) ]]; then
+        fail 'cannot switch ESP/config while a theme is active'
+    fi
+    if [[ -x $GENERATOR && $CONFIG == "$ESP/limine.conf" ]]; then
+        [[ ! $configured || $ROOT$configured == "$ESP" ]] || fail 'generator ESP mismatch'
+        for path in "${candidates[@]}"; do
+            [[ $path == "$CONFIG" ]] || fail 'ambiguous generator config; another limine.conf may take priority'
         done
     fi
-    test -n "$ESP" || { sidonia_die "could not detect the FAT EFI system partition; use --esp"; return 1; }
-    ESP="$(realpath -m -- "$ESP")"
-    test -d "$ESP" || { sidonia_die "ESP directory does not exist: $ESP"; return 1; }
-
-    if test -z "$CONFIG"; then
-        local candidates=() found
-        for found in "$ESP/limine.conf" "$ESP/boot/limine.conf" "$ESP/EFI/limine/limine.conf"; do
-            test -f "$found" && candidates+=("$found")
-        done
-        if test "${#candidates[@]}" -ne 1; then
-            sidonia_die "expected one limine.conf on $ESP, found ${#candidates[@]}; use --config"
-            return 1
-        fi
-        CONFIG="${candidates[0]}"
+    ASSETS=$ESP/limine-sidonia
+    safe_path "$ASSETS"
+    if [[ -e $ASSETS ]]; then
+        [[ -f $ASSETS/.owner && $(<"$ASSETS/.owner") == limine-sidonia-v1 ]] || fail "unmanaged ESP directory: $ASSETS"
+        safe_path "$ASSETS/red-sector"
     fi
-    CONFIG="$(realpath -m -- "$CONFIG")"
-    test -f "$CONFIG" || { sidonia_die "Limine config does not exist: $CONFIG"; return 1; }
-    case "$CONFIG" in
-        "$ESP"/*) ;;
-        *) sidonia_die "Limine config must be inside the selected ESP: $CONFIG"; return 1 ;;
-    esac
-    case "$CONFIG" in
-        "$ESP/limine.conf"|"$ESP/boot/limine.conf"|"$ESP/EFI/limine/limine.conf") ;;
-        *) sidonia_die "unsupported config location for boot(): resources: $CONFIG"; return 1 ;;
-    esac
-    RESOURCE_PREFIX="boot():/limine-sidonia/$THEME"
+    sidonia_validate_config "$CONFIG"
+    grep -qE '^[[:blank:]]*/[^/]' "$CONFIG" || fail 'no boot entries in selected config'
 }
 
-sidonia_validate_profile() {
-    local SOURCE=$1 PROFILE=$2 FONT_STEM
-    test -f "$SOURCE/theme.conf" || { sidonia_die "theme metadata missing: $SOURCE/theme.conf"; return 1; }
-    test -f "$SOURCE/$PROFILE.png" || { sidonia_die "wallpaper missing: $SOURCE/$PROFILE.png"; return 1; }
-    test -f "$SOURCE/SHA256SUMS" || { sidonia_die "theme checksums missing: $SOURCE/SHA256SUMS"; return 1; }
-    (cd -- "$SOURCE" && sha256sum --quiet -c SHA256SUMS) || {
-        sidonia_die "theme asset checksum validation failed: $SOURCE"
-        return 1
-    }
+configure_enrollment() {
+    local enabled secure=0 file
+    enabled=$(setting ENABLE_ENROLL_LIMINE_CONFIG)
+    if [[ -z $ROOT ]]; then
+        for file in /sys/firmware/efi/efivars/SecureBoot-*; do
+            [[ -f $file ]] || continue
+            secure=$(od -An -j4 -N1 -tu1 "$file" | tr -d ' ')
+        done
+    fi
+    if [[ $ADAPTER ]]; then
+        safe_path "$ADAPTER"
+        [[ -f $ADAPTER && -x $ADAPTER ]] || fail 'missing enrollment adapter'
+    elif [[ $secure != 0 || ( $enabled && $enabled != no ) ]]; then
+        fail 'Secure Boot or config enrollment requires an explicit --reenroll-command adapter'
+    fi
+}
+
+sidonia_reenroll() {
+    [[ -n $ADAPTER ]] || return 0
+    SIDONIA_CONFIG=$CONFIG SIDONIA_ESP=$ESP "$ADAPTER" 8>&- 9>&-
+}
+
+validate_assets() {
+    local source=$1 profile digest
+    [[ -f $source/theme.conf && -f $source/SHA256SUMS ]] || fail "missing theme metadata or checksums: $source"
+    for profile in 720p 1080p 1440p; do
+        [[ -f $source/$profile.png && ! -L $source/$profile.png ]] || fail 'missing wallpaper'
+        digest=$(sha256sum < "$source/$profile.png")
+        grep -Fxq "${digest%% *}  $profile.png" "$source/SHA256SUMS" || fail "wallpaper checksum mismatch: $profile"
+    done
 }

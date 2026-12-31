@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,17 +76,44 @@ class ManagerTest(unittest.TestCase):
         self.assertIn("ESP", result.stderr)
 
     def test_ambiguous_unconfigured_layout_is_rejected(self):
-        result = self.s.run(
-            "apply", env={"SIDONIA_ESP": "", "SIDONIA_CONFIG": ""}, check=False
-        )
+        shadow = self.s.esp / "EFI/limine/limine.conf"
+        shadow.parent.mkdir(parents=True)
+        shadow.write_bytes(self.s.config.read_bytes())
+        result = self.s.run("set", "red-sector", "--profile", "720p",
+                            env={"SIDONIA_CONFIG": ""}, check=False)
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ambiguous", result.stderr)
+        self.assertEqual(shadow.read_bytes(), self.s.config.read_bytes())
+
+    def test_foreign_asset_and_unsafe_target_are_not_overwritten(self):
+        root = self.s.esp / "limine-sidonia"
+        root.mkdir()
+        file = root / "notes"
+        file.write_text("keep")
+        for path in [self.s.config, self.s.esp / "bad #config"]:
+            path.write_text("/Linux\n")
+            result = self.s.run("set", "red-sector", "--profile", "1080p",
+                                env={"SIDONIA_CONFIG": path}, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(file.read_text(), "keep")
+
+    def test_cannot_replace_user_globals_inside_markers(self):
+        self.s.run("set", "red-sector", "--profile", "720p")
+        bad = self.s.config.read_text().replace("wallpaper:", "timeout: 9\nwallpaper:")
+        self.s.config.write_text(bad)
+        self.assertNotEqual(self.s.run("apply", check=False).returncode, 0)
+        self.assertEqual(self.s.config.read_text(), bad)
 
     def test_failed_atomic_write_keeps_original_config(self):
         before = self.s.config.read_bytes()
+        wrapper = self.s.root / "mv"
+        wrapper.write_text('#!/bin/bash\n[[ ${!#} != "$SIDONIA_CONFIG" ]] || exit 42\nexec /usr/bin/mv "$@"\n')
+        wrapper.chmod(0o755)
         result = self.s.run(
             "set", "red-sector", "--profile", "1080p",
-            env={"SIDONIA_TEST_FAIL": "rename"}, check=False,
+            env={"PATH": f"{self.s.root}:{os.environ['PATH']}"}, check=False,
         )
+        self.assertFalse((self.s.esp / "limine-sidonia").exists())
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(before, self.s.config.read_bytes())
         self.assertFalse((self.s.state / "config").exists())

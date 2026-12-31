@@ -1,3 +1,4 @@
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -26,22 +27,23 @@ class Sandbox:
         )
         (self.assets / "red-sector" / "SHA256SUMS").write_text(
             "".join(
-                __import__("hashlib").sha256((self.assets / "red-sector" / f"{p}.png").read_bytes()).hexdigest()
+                hashlib.sha256((self.assets / "red-sector" / f"{p}.png").read_bytes()).hexdigest()
                 + f"  {p}.png\n"
                 for p in ("720p", "1080p", "1440p")
             )
         )
 
     def env(self, **overrides):
-        env = os.environ.copy()
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SIDONIA_")}
         env.update({
+            "SIDONIA_ROOT": str(self.root),
+            "SIDONIA_DEFAULT_LIMINE": str(self.root / "limine-default"),
             "SIDONIA_STATE_ROOT": str(self.state),
             "SIDONIA_ASSET_ROOT": str(self.assets),
             "SIDONIA_ESP": str(self.esp),
             "SIDONIA_CONFIG": str(self.config),
             "SIDONIA_HOOK_DIR": str(self.hooks),
             "SIDONIA_COMMAND_PATH": str(self.prefix / "bin/limine-sidonia"),
-            "SIDONIA_SKIP_ROOT_CHECK": "1",
         })
         env.update({key: str(value) for key, value in overrides.items()})
         return env

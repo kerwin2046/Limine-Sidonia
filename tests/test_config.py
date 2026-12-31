@@ -1,5 +1,4 @@
 import hashlib
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,29 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "lib" / "config.sh"
 FIXTURES = ROOT / "tests" / "fixtures"
 
-THEME = """ID=red-sector
-NAME=Red Sector
-WALLPAPER_STYLE=centered
-BACKDROP=08090b
-BRANDING=SIDONIA // RED SECTOR
-BRANDING_COLOUR=e8e6df
-HELP_COLOUR=8b8f96
-HELP_COLOUR_BRIGHT=e23636
-TERM_BACKGROUND=b008090b
-TERM_FOREGROUND=d8d8d2
-TERM_FOREGROUND_BRIGHT=ffffff
-TERM_BACKGROUND_BRIGHT=cc15171c
-TERM_PALETTE=08090b;c83232;7f8a7a;c7a76c;667b96;a06b8c;6f8f96;b8b8b2
-TERM_PALETTE_BRIGHT=555b63;ef5350;9fb39a;e0bd7d;829abb;c184a8;8bb3bc;ffffff
-TERM_MARGIN=96
-TERM_MARGIN_GRADIENT=8
-720p_RESOLUTION=1280x720
-720p_FONT_SCALE=1x1
-1080p_RESOLUTION=1920x1080
-1080p_FONT_SCALE=1x1
-1440p_RESOLUTION=2560x1440
-1440p_FONT_SCALE=2x2
-"""
+THEME = (FIXTURES / "theme.conf").read_text()
 
 
 def entry_section(data: str) -> str:
@@ -132,6 +109,14 @@ class ConfigTest(unittest.TestCase):
                     "1080p", "", "boot():/limine-sidonia/red-sector", check=False,
                 )
                 self.assertNotEqual(merge_result.returncode, 0)
+
+    def test_preserves_unterminated_last_entry_and_indented_local_keys(self):
+        source = self.dir / "input"
+        entries = b"/Linux\n  //Recovery\n    term_margin: 5\n    cmdline: quiet"
+        source.write_bytes(b"  INTERFACE_HELP_COLOR: ffffff\n" + entries)
+        result = self.merge(source).read_bytes()
+        self.assertTrue(result.endswith(entries))
+        self.assertNotIn(b"INTERFACE_HELP_COLOR", result)
 
     def test_crlf_is_rejected(self):
         source = self.dir / "crlf.conf"
